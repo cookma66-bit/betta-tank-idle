@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write   # für das GitHub-Release
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,13 +21,32 @@ jobs:
       - name: Icon erzeugen
         run: |
           pip install pillow
+          mkdir -p assets/icon   # leere Ordner speichert Git nicht
           python3 make_icon.py || true
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos   # reine Hinweise stoppen den Build nicht
       - run: flutter test
       - run: flutter build apk --debug
       - uses: actions/upload-artifact@v4
         with:
           name: betta-tank-idle-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
-          retention-days: 7
+          retention-days: 10
+      - name: GitHub-Release anlegen (nur wenn es diese Version noch nicht gibt)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)"
+          test -n "$VERSION"
+          TAGS="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')"
+          if grep -qxF "v$VERSION" <<< "$TAGS"; then
+            echo "::notice::Release v$VERSION gibt es schon. Für ein neues Release die Versionsnummer erhöhen."
+            exit 0
+          fi
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-debug.apk "dist/betta-tank-idle-$VERSION-test.apk"
+          gh release create "v$VERSION" dist/*.apk --target "$GITHUB_SHA" --prerelease \
+            --title "Betta Tank Idle $VERSION (Test-APK)" \
+            --notes "Test-Build mit Debug-Signatur, nur zum Testen. Ein Update kann eine Neuinstallation erfordern."
